@@ -603,8 +603,18 @@ impl Layer {
     ///
     /// In other words, remove all pairs `(k, v)` for which `f(&k, &mut v)` returns `false`.
     /// The elements are visited in unsorted (and unspecified) order.
-    pub fn retain(&mut self, f: impl FnMut(&Name, &mut Glyph) -> bool) {
-        self.glyphs.retain(f);
+    pub fn retain(&mut self, mut f: impl FnMut(&Name, &mut Glyph) -> bool) {
+        let contents = &mut self.contents;
+        let path_set = &mut self.path_set;
+        self.glyphs.retain(|name, glyph| {
+            let keep = f(name, glyph);
+            if !keep {
+                if let Some(path) = contents.remove(name) {
+                    path_set.remove(&path.to_string_lossy().to_lowercase());
+                }
+            }
+            keep
+        });
     }
 
     /// Returns the path to the .glif file of a given glyph `name`.
@@ -705,6 +715,29 @@ mod tests {
         if let Some(path) = layer.get_path("A") {
             panic!("{path:?}");
         }
+    }
+
+    #[test]
+    fn retain_glyphs_updates_contents() {
+        let layer_path = "testdata/MutatorSansLightWide.ufo/glyphs";
+        let mut layer = Layer::load(layer_path, DEFAULT_LAYER_NAME).unwrap();
+        layer.retain(|name, _| name.starts_with('A'));
+
+        assert!(layer.get_glyph("B").is_none());
+        assert!(layer.get_path("B").is_none());
+        assert!(layer.get_path("A").is_some());
+
+        // Saving trips an assert if `contents` lists glyphs that were removed.
+        let temp_dir = TempDir::new().unwrap();
+        let dir = temp_dir.path().join("glyphs");
+        layer.save(&dir).unwrap();
+        let layer2 = Layer::load(&dir, DEFAULT_LAYER_NAME).unwrap();
+        assert_eq!(layer2.len(), layer.len());
+        assert!(layer2.iter().all(|g| g.name().starts_with('A')));
+
+        // A glyph re-added after removal must get its old file name back.
+        layer.insert_glyph(Glyph::new("B"));
+        assert_eq!(layer.get_path("B").unwrap().as_os_str(), "B_.glif");
     }
 
     #[test]
